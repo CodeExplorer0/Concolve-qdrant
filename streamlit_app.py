@@ -14,8 +14,8 @@ from models.image_embedder import get_image_embedder
 from models.ocr import extract_text
 from models.text_embedder import get_text_embedder
 from qdrant_store.collections import CLAIMS_COLLECTION, EVIDENCE_COLLECTION, MEDIA_COLLECTION, ensure_collections
-from qdrant_store.crud import get_point, search_vectors
 from qdrant_store.client import get_client
+from qdrant_store.crud import get_point, search_vectors
 
 
 st.set_page_config(page_title="Concolve - Misinformation Correlation", layout="wide")
@@ -31,6 +31,39 @@ def _get_text_embedder():
 @st.cache_resource
 def _get_image_embedder():
     return get_image_embedder()
+
+
+def get_collection_counts() -> Dict[str, int]:
+    client = get_client()
+    return {
+        CLAIMS_COLLECTION: client.count(collection_name=CLAIMS_COLLECTION).count,
+        EVIDENCE_COLLECTION: client.count(collection_name=EVIDENCE_COLLECTION).count,
+        MEDIA_COLLECTION: client.count(collection_name=MEDIA_COLLECTION).count,
+    }
+
+
+def show_corpus_status() -> None:
+    try:
+        counts = get_collection_counts()
+    except Exception as exc:  # pragma: no cover - streamlit runtime visibility
+        st.warning(f"Unable to read Qdrant collection counts: {exc}")
+        return
+
+    st.caption(
+        "Corpus size - "
+        f"claims: {counts[CLAIMS_COLLECTION]}, "
+        f"evidence: {counts[EVIDENCE_COLLECTION]}, "
+        f"memes: {counts[MEDIA_COLLECTION]}"
+    )
+    if all(count == 0 for count in counts.values()):
+        st.warning("No data indexed yet. Use Ingest Corpus to add memes and text files.")
+        return
+    if counts[CLAIMS_COLLECTION] == 0:
+        st.info("No claims indexed yet. Ingest text files or memes to generate claims.")
+    if counts[EVIDENCE_COLLECTION] == 0:
+        st.info("No evidence snippets indexed yet. Ingest text files to build evidence matches.")
+    if counts[MEDIA_COLLECTION] == 0:
+        st.info("No memes indexed yet. Ingest meme images to enable similarity search.")
 
 
 def build_trace(points, path: str, collection: str) -> List[Dict[str, str]]:
@@ -92,12 +125,12 @@ def retrieve_by_claim_text(query: str):
                 {"key": "claim_id", "match": {"value": claim_id}},
             ]
         }
-        evidence_hits = get_client().search(
-            collection_name=EVIDENCE_COLLECTION,
-            query_vector=("snippet_dense", query_vector),
+        evidence_hits = search_vectors(
+            EVIDENCE_COLLECTION,
+            "snippet_dense",
+            query_vector,
             limit=10,
-            query_filter=filters,
-            with_payload=True,
+            filters=filters,
         )
         trace.extend(build_trace(evidence_hits, "evidence expand", EVIDENCE_COLLECTION))
         for ev in evidence_hits:
@@ -165,12 +198,12 @@ def retrieve_by_meme(image: Image.Image):
                 {"key": "claim_id", "match": {"value": claim_id}},
             ]
         }
-        evidence_hits = get_client().search(
-            collection_name=EVIDENCE_COLLECTION,
-            query_vector=("snippet_dense", ocr_vector),
+        evidence_hits = search_vectors(
+            EVIDENCE_COLLECTION,
+            "snippet_dense",
+            ocr_vector,
             limit=10,
-            query_filter=filters,
-            with_payload=True,
+            filters=filters,
         )
         trace.extend(build_trace(evidence_hits, "evidence expand", EVIDENCE_COLLECTION))
         for ev in evidence_hits:
@@ -194,10 +227,11 @@ page = st.sidebar.radio("Navigation", ["Analyze Meme", "Analyze Claim/Text", "In
 
 if page == "Analyze Meme":
     st.header("Analyze Meme")
+    show_corpus_status()
     upload = st.file_uploader("Upload Meme Image", type=["png", "jpg", "jpeg"])
     if upload:
         image = Image.open(io.BytesIO(upload.read())).convert("RGB")
-        st.image(image, caption="Uploaded Meme", use_column_width=True)
+        st.image(image, caption="Uploaded Meme", use_container_width=True)
         ocr_text = clean_text(extract_text(image))
         st.subheader("OCR Text")
         st.code(ocr_text or "(No text detected)")
@@ -206,7 +240,10 @@ if page == "Analyze Meme":
 
         ocr_text, claim_rows, evidence, similar_memes, trace = retrieve_by_meme(image)
         st.subheader("Matched Canonical Claims")
-        st.dataframe(pd.DataFrame(claim_rows))
+        if claim_rows:
+            st.dataframe(pd.DataFrame(claim_rows))
+        else:
+            st.info("No matching claims found. Ingest some data to populate the corpus.")
 
         st.subheader("Similar Meme Variants")
         if similar_memes:
@@ -217,7 +254,10 @@ if page == "Analyze Meme":
         st.subheader("Evidence Snippets")
         for stance, rows in evidence.items():
             st.markdown(f"**{stance.title()}**")
-            st.dataframe(pd.DataFrame(rows))
+            if rows:
+                st.dataframe(pd.DataFrame(rows))
+            else:
+                st.info(f"No {stance} evidence found.")
 
         st.subheader("Timeline")
         timeline = [
@@ -234,16 +274,23 @@ if page == "Analyze Meme":
 
 elif page == "Analyze Claim/Text":
     st.header("Analyze Claim/Text")
+    show_corpus_status()
     query = st.text_area("Enter a claim or text")
     if query:
         claim_rows, evidence, similar_memes, trace = retrieve_by_claim_text(query)
         st.subheader("Matched Canonical Claims")
-        st.dataframe(pd.DataFrame(claim_rows))
+        if claim_rows:
+            st.dataframe(pd.DataFrame(claim_rows))
+        else:
+            st.info("No matching claims found. Ingest some data to populate the corpus.")
 
         st.subheader("Evidence Snippets")
         for stance, rows in evidence.items():
             st.markdown(f"**{stance.title()}**")
-            st.dataframe(pd.DataFrame(rows))
+            if rows:
+                st.dataframe(pd.DataFrame(rows))
+            else:
+                st.info(f"No {stance} evidence found.")
 
         st.subheader("Linked Meme Variants")
         if similar_memes:

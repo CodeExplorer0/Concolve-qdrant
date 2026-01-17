@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from qdrant_client.http import models
 
@@ -29,9 +29,24 @@ def search_vectors(
     vector_name: str,
     vector: List[float],
     limit: int = 5,
-    filters: Optional[models.Filter] = None,
+    filters: Optional[Union[models.Filter, Dict[str, Any]]] = None,
 ) -> List[models.ScoredPoint]:
     client = get_client()
+    if filters is not None and not isinstance(filters, models.Filter):
+        if hasattr(models.Filter, "model_validate"):
+            filters = models.Filter.model_validate(filters)
+        else:
+            filters = models.Filter.parse_obj(filters)
+    if hasattr(client, "query_points"):
+        response = client.query_points(
+            collection_name=collection,
+            query=vector,
+            using=vector_name,
+            limit=limit,
+            query_filter=filters,
+            with_payload=True,
+        )
+        return response.points
     return client.search(
         collection_name=collection,
         query_vector=(vector_name, vector),
