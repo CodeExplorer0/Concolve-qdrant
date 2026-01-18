@@ -12,11 +12,13 @@ def log_event(
     source_id: Optional[str] = None,
 ) -> None:
     conn = get_connection()
-    with conn:
-        conn.execute(
-            """
-            INSERT INTO events (timestamp, claim_id, event_type, delta, reason, source_id)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (now_iso(), claim_id, event_type, delta, reason, source_id),
-        )
+    statement = """
+        INSERT INTO events (timestamp, claim_id, event_type, delta, reason, source_id)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """
+    params = (now_iso(), claim_id, event_type, delta, reason, source_id)
+    if conn.in_transaction:
+        conn.execute(statement, params)
+    else:
+        with conn:
+            conn.execute(statement, params)
